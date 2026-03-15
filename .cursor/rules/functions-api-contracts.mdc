@@ -1,0 +1,16 @@
+---
+description: API contract and authorization behavior for guildmanager backend
+globs: apps/api/**/*.{ts,js}
+alwaysApply: false
+---
+
+# API Contracts and Authz
+
+- Keep collection names prefixed with `guildmanager-`.
+- Validate Firebase ID token on protected endpoints.
+- Enforce role checks in backend, not only UI.
+- Preserve behavior contracts:
+  - leader only kick
+  - members can leave and reapply
+  - cancellation deletes attendance rows
+- Keep guild-scoped query filtering for multi-tenant safety.

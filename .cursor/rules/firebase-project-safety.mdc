@@ -1,0 +1,12 @@
+---
+description: Enforce explicit Firebase project targeting and no emulator MVP mode
+alwaysApply: true
+---
+
+# Firebase Project Safety
+
+- Shared Firebase project is fixed to `jacobroblox-3f9f0`.
+- Deployment commands must explicitly pass `--project jacobroblox-3f9f0`.
+- Do not rely on implicit active Firebase CLI project.
+- MVP local testing uses real Firebase project resources (no emulator mode).
+- Keep function and artifact names prefixed with `guildmanager-` for shared-project clarity.

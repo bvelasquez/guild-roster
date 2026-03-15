@@ -1,0 +1,16 @@
+---
+description: Milestone testing gates and stop-for-approval workflow
+alwaysApply: true
+---
+
+# Testing and Checkpoint Gates
+
+- Before advancing a major milestone, run:
+  - `npm run lint`
+  - `npm run typecheck`
+  - `npm run test`
+  - `npm run build`
+- Validate impacted UI flows in browser at `http://localhost:3056`.
+- Validate role flows with test users (leader/officer/member patterns).
+- Stop after each major milestone and request user OK before continuing.
+- If checks fail, fix and rerun before requesting approval.

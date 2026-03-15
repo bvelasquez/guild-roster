@@ -1,0 +1,26 @@
+{
+  "name": "guild-roster",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "apps/api",
+    "shared/types"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w apps/web",
+    "dev:web": "npm run dev -w apps/web",
+    "dev:api": "npm run dev -w apps/api",
+    "build": "npm run build -w shared/types && npm run build -w apps/api && npm run build -w apps/web",
+    "lint": "npm run lint -w apps/api && npm run lint -w apps/web",
+    "typecheck": "npm run typecheck -w shared/types && npm run typecheck -w apps/api && npm run typecheck -w apps/web",
+    "test": "npm run test -w shared/types && npm run test -w apps/api && npm run test -w apps/web",
+    "deploy:hosting": "firebase deploy --project jacobroblox-3f9f0 --only hosting",
+    "deploy:functions": "firebase deploy --project jacobroblox-3f9f0 --only functions",
+    "deploy:rules": "firebase deploy --project jacobroblox-3f9f0 --only firestore:rules,firestore:indexes",
+    "deploy:all": "firebase deploy --project jacobroblox-3f9f0 --only hosting,functions,firestore:rules,firestore:indexes"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

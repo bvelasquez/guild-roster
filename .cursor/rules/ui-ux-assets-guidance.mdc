@@ -1,0 +1,20 @@
+---
+description: Use .cursor/assets image references for UI and UX styling decisions
+alwaysApply: true
+---
+
+# UI/UX Asset Guidance
+
+- Before implementing or revising UI styling, check relevant visual references in `.cursor/assets`.
+- Use available screenshots in `.cursor/assets` as guidance for:
+  - color palette and contrast
+  - spacing and density
+  - card/list hierarchy
+  - typography scale
+  - navigation and action emphasis
+- If a screenshot reference exists for the current surface, align style direction with that reference unless the user requests a different style.
+- Keep guidance practical: preserve accessibility and mobile-friendly behavior while adapting the reference style to GuildManager product requirements.
+- Never leave a section empty without guidance; empty states must include helpful text and at least one clear action.
+- For schedule UX, default to a calendar-first experience and also provide optional list-oriented schedule views/selectors.
+- Scheduled events should support an optional description field and display it clearly in event details.
+- Current primary reference: `.cursor/assets/garmoth-reference-home.png`.

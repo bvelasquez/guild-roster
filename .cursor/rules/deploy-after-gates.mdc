@@ -1,0 +1,19 @@
+---
+description: Deploy changed Firebase targets after passing validation gates
+alwaysApply: true
+---
+
+# Deploy After Gates
+
+- After code changes, run and pass all validation gates before deployment:
+  - `npm run lint`
+  - `npm run typecheck`
+  - `npm run test`
+  - `npm run build`
+- Deploy immediately after gates pass.
+- Deploy only Firebase targets that were changed in the current work:
+  - API / Cloud Functions changes -> `npm run deploy:functions`
+  - Web frontend/hosting changes -> `npm run deploy:hosting`
+  - Firestore rules/index changes -> `npm run deploy:rules`
+- If multiple targets changed, deploy each changed target and skip unchanged targets.
+- Use explicit project targeting on deploy commands (`--project jacobroblox-3f9f0`).

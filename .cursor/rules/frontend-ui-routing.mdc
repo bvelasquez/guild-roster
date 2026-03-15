@@ -1,0 +1,15 @@
+---
+description: Frontend route and mobile UX requirements
+globs: apps/web/**/*.{ts,tsx,css}
+alwaysApply: false
+---
+
+# Frontend UI and Routing
+
+- Maintain full route coverage for MVP paths in router config.
+- Ensure links are navigable and not dead-end actions.
+- Keep layout mobile friendly first; desktop can add density.
+- Show time values in user local timezone.
+- Guard routes:
+  - unauthenticated -> `/login`
+  - authenticated but guildless -> `/guilds/discover`

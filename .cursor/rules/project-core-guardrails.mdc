@@ -1,0 +1,16 @@
+---
+description: Core project rules for guildmanager MVP behavior and architecture
+alwaysApply: true
+---
+
+# GuildManager Core Guardrails
+
+- Keep all Firebase resources clearly prefixed with `guildmanager-` (collections, function names, artifacts).
+- Treat invite code join as convenience only; guild search/apply without share code is required.
+- Enforce role rules:
+  - leader only: kick member
+  - leader/officer: event cancel
+  - member: RSVP and profile
+- Cancelled event behavior: delete associated RSVP rows.
+- Keep timestamps stored in UTC and displayed in user local timezone.
+- Keep all UI views mobile friendly.

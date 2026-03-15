@@ -1,0 +1,16 @@
+---
+description: Test user account naming conventions and role mapping
+alwaysApply: true
+---
+
+# Test Account Conventions
+
+- Baseline flow account: `bvelasquez@tahelpya.com`.
+- Role accounts:
+  - leader: `guild-leader01@tahelpya.com`
+  - officer: `guild-officier01@tahelpya.com`
+  - members: `guild-memberNN@tahelpya.com`
+- Use role accounts for authz validation:
+  - leader-only kick
+  - officer/leader approvals and cancellation
+  - member RSVP and leave/reapply

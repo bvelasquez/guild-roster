@@ -1,0 +1,55 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "guildmanager-guild-members",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "guildId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "role",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "guildmanager-guild-applications",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "guildId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAtUtc",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "guildmanager-war-events",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "guildId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "startAtUtc",
+          "order": "ASCENDING"
+        }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

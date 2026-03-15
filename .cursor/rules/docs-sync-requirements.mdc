@@ -1,0 +1,12 @@
+---
+description: Keep docs aligned with implemented behavior and scripts
+globs: docs/**/*.md
+alwaysApply: false
+---
+
+# Docs Sync Requirements
+
+- Update API docs when endpoints/roles change.
+- Update data model docs when collection fields/indexes change.
+- Keep deploy/env docs aligned with scripts and Firebase project usage.
+- Keep milestone test/checkpoint instructions current with real workflow.
