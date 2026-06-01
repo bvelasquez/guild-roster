@@ -6,6 +6,7 @@
   "main": "lib/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "cleanup:guild-test-data": "tsx scripts/cleanupGuildTestData.ts",
     "dev": "tsx watch src/dev.ts",
     "lint": "eslint \"src/**/*.ts\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",

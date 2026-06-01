@@ -16,7 +16,7 @@
     }
   ],
   "hosting": {
-    "site": "jacobroblox-3f9f0",
+    "site": "guild-manager-bdo",
     "public": "apps/web/dist",
     "ignore": [
       "firebase.json",

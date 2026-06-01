@@ -1,7 +1,8 @@
 import cors from "cors";
 import express from "express";
+import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
-import { requireAuth, requireGuildRole, type AuthedRequest } from "./auth.js";
+import { getApprovedGuildMembership, requireAuth, requireGuildRole, type AuthedRequest } from "./auth.js";
 import { COLLECTIONS } from "./constants.js";
 import { db } from "./db.js";
 import { buildEventTimes, nowUtc } from "./time.js";
@@ -61,6 +62,39 @@ const attendanceSchema = z.object({
 const memberRoleUpdateSchema = z.object({
   role: z.enum(["officer", "member"])
 });
+
+const eventUpdateSchema = z.object({
+  dateIso: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  prepTimeLocal: z.string().regex(/^\d{2}:\d{2}$/),
+  startTimeLocal: z.string().regex(/^\d{2}:\d{2}$/),
+  durationMinutes: z.number().int().positive().max(360),
+  meetupServer: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.string().max(64).optional()
+  )
+});
+
+const BDO_PRIMARY_SERVERS = [
+  "Balenos 1",
+  "Serendia 1",
+  "Calpheon 1",
+  "Mediah 1",
+  "Valencia 1"
+] as const;
+
+const BDO_ADHOC_SERVERS = [
+  ...BDO_PRIMARY_SERVERS,
+  "Balenos 2",
+  "Serendia 2",
+  "Calpheon 2",
+  "Mediah 2",
+  "Valencia 2",
+  "Balenos 3",
+  "Serendia 3",
+  "Calpheon 3",
+  "Mediah 3",
+  "Valencia 3"
+] as const;
 
 const characterProfileSchema = z.object({
   name: z.string().min(1).max(64),
@@ -144,6 +178,10 @@ function normalizeCharacters(
     });
   }
   return normalized;
+}
+
+function omitUndefined<T extends Record<string, unknown>>(value: T): Partial<T> {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<T>;
 }
 
 async function getUserById(userId: string): Promise<{
@@ -281,11 +319,28 @@ app.get("/users/me/applications", requireAuth, async (req, res) => {
     .get();
 
   const latestByGuildId = new Map<string, Record<string, unknown>>();
+  const toEpochMillis = (value: unknown): number => {
+    if (!value) return 0;
+    if (typeof value === "string") {
+      const parsed = Date.parse(value);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    }
+    if (typeof value === "object" && value !== null) {
+      const maybeTimestamp = value as { toDate?: () => Date; seconds?: number; nanoseconds?: number };
+      if (typeof maybeTimestamp.toDate === "function") {
+        return maybeTimestamp.toDate().getTime();
+      }
+      if (typeof maybeTimestamp.seconds === "number") {
+        return maybeTimestamp.seconds * 1000 + Math.floor((maybeTimestamp.nanoseconds ?? 0) / 1_000_000);
+      }
+    }
+    return 0;
+  };
   for (const doc of snapshot.docs) {
     const data = doc.data() as Record<string, unknown> & { guildId?: string; updatedAtUtc?: string };
     if (!data.guildId) continue;
     const existing = latestByGuildId.get(data.guildId) as ({ updatedAtUtc?: string } & Record<string, unknown>) | undefined;
-    if (!existing || String(data.updatedAtUtc ?? "") >= String(existing.updatedAtUtc ?? "")) {
+    if (!existing || toEpochMillis(data.updatedAtUtc) >= toEpochMillis(existing.updatedAtUtc)) {
       latestByGuildId.set(data.guildId, data);
     }
   }
@@ -317,13 +372,23 @@ app.put("/users/me/profile", requireAuth, async (req, res) => {
 app.post("/guilds", requireAuth, async (req, res) => {
   const authed = req as AuthedRequest;
   await upsertUser(authed);
+  const existingMembership = await db
+    .collection(COLLECTIONS.guildMembers)
+    .where("userId", "==", authed.userId)
+    .where("status", "==", "approved")
+    .limit(1)
+    .get();
+  if (!existingMembership.empty) {
+    res.status(409).json({ error: "ALREADY_IN_GUILD" });
+    return;
+  }
   const body = createGuildSchema.parse(req.body);
   const now = nowUtc();
   const guildRef = db.collection(COLLECTIONS.guilds).doc();
   const inviteCode = `${body.name.toLowerCase().replace(/\s+/g, "-")}-${Math.floor(Math.random() * 9000 + 1000)}`;
   await guildRef.set({
     id: guildRef.id,
-    ...body,
+    ...omitUndefined(body),
     ownerUserId: authed.userId,
     inviteCode,
     createdAtUtc: now,
@@ -382,15 +447,22 @@ app.post("/guilds/:guildId/apply", requireAuth, async (req, res) => {
     }
     throw err;
   }
-  const existingPending = await db
+  const existingApplications = await db
     .collection(COLLECTIONS.guildApplications)
     .where("guildId", "==", req.params.guildId)
     .where("userId", "==", authed.userId)
-    .where("status", "==", "pending")
-    .limit(1)
     .get();
-  if (!existingPending.empty) {
+  const hasPending = existingApplications.docs.some((doc) => doc.data().status === "pending");
+  if (hasPending) {
     res.status(409).json({ error: "Application already pending for this guild." });
+    return;
+  }
+  const hasRejected = existingApplications.docs.some((doc) => doc.data().status === "rejected");
+  if (hasRejected) {
+    res.status(403).json({
+      error:
+        "Your previous application was rejected. Guild leadership can review and approve your existing application record."
+    });
     return;
   }
   const now = nowUtc();
@@ -428,15 +500,22 @@ app.post("/guilds/:guildId/join", requireAuth, async (req, res) => {
     }
     throw err;
   }
-  const existingPending = await db
+  const existingApplications = await db
     .collection(COLLECTIONS.guildApplications)
     .where("guildId", "==", req.params.guildId)
     .where("userId", "==", authed.userId)
-    .where("status", "==", "pending")
-    .limit(1)
     .get();
-  if (!existingPending.empty) {
+  const hasPending = existingApplications.docs.some((doc) => doc.data().status === "pending");
+  if (hasPending) {
     res.status(409).json({ error: "Application already pending for this guild." });
+    return;
+  }
+  const hasRejected = existingApplications.docs.some((doc) => doc.data().status === "rejected");
+  if (hasRejected) {
+    res.status(403).json({
+      error:
+        "Your previous application was rejected. Guild leadership can review and approve your existing application record."
+    });
     return;
   }
   const now = nowUtc();
@@ -471,9 +550,15 @@ app.get("/guilds/:guildId/applications", requireAuth, async (req, res) => {
   const snapshot = await db
     .collection(COLLECTIONS.guildApplications)
     .where("guildId", "==", req.params.guildId)
-    .where("status", "==", "pending")
     .get();
-  const applications = await Promise.all(
+  const applications: Array<
+    Record<string, unknown> & {
+      updatedAtUtc?: string;
+      familyName: string;
+      displayName: string;
+      characters: Array<{ name: string; classTag: string; gearScore: number; garmothUrl?: string }>;
+    }
+  > = await Promise.all(
     snapshot.docs.map(async (doc) => {
       const application = doc.data() as { userId: string };
       const user = await getUserById(application.userId);
@@ -485,6 +570,7 @@ app.get("/guilds/:guildId/applications", requireAuth, async (req, res) => {
       };
     })
   );
+  applications.sort((a, b) => String(b.updatedAtUtc ?? "").localeCompare(String(a.updatedAtUtc ?? "")));
   res.json({ data: applications });
 });
 
@@ -499,17 +585,30 @@ app.post("/guilds/:guildId/members/:memberId/approval", requireAuth, async (req,
     return;
   }
   const appData = appDoc.data() as { userId: string; guildId: string };
+  if (appData.guildId !== req.params.guildId) {
+    res.status(404).json({ error: "Application not found" });
+    return;
+  }
   if (body.action === "approve") {
-    const memberRef = db.collection(COLLECTIONS.guildMembers).doc();
-    await memberRef.set({
-      id: memberRef.id,
-      guildId: appData.guildId,
-      userId: appData.userId,
-      role: "member",
-      status: "approved",
-      createdAtUtc: nowUtc(),
-      updatedAtUtc: nowUtc()
-    });
+    const existingMembership = await db
+      .collection(COLLECTIONS.guildMembers)
+      .where("guildId", "==", appData.guildId)
+      .where("userId", "==", appData.userId)
+      .where("status", "==", "approved")
+      .limit(1)
+      .get();
+    if (existingMembership.empty) {
+      const memberRef = db.collection(COLLECTIONS.guildMembers).doc();
+      await memberRef.set({
+        id: memberRef.id,
+        guildId: appData.guildId,
+        userId: appData.userId,
+        role: "member",
+        status: "approved",
+        createdAtUtc: nowUtc(),
+        updatedAtUtc: nowUtc()
+      });
+    }
     await appRef.update({ status: "approved", updatedAtUtc: nowUtc() });
   } else {
     await appRef.update({ status: "rejected", updatedAtUtc: nowUtc() });
@@ -520,19 +619,59 @@ app.post("/guilds/:guildId/members/:memberId/approval", requireAuth, async (req,
 app.post("/guilds/:guildId/members/:memberId/kick", requireAuth, async (req, res) => {
   const allowed = await requireGuildRole(req, res, "master");
   if (!allowed) return;
-  const memberDoc = await db.collection(COLLECTIONS.guildMembers).doc(req.params.memberId).get();
-  if (!memberDoc.exists) {
+  const membershipByDoc = await db.collection(COLLECTIONS.guildMembers).doc(req.params.memberId).get();
+  let targetMembershipRef: FirebaseFirestore.DocumentReference | null = null;
+  let targetMembershipData: { role?: string; guildId?: string; status?: string } | null = null;
+
+  if (membershipByDoc.exists) {
+    const docData = membershipByDoc.data() as { role?: string; guildId?: string; status?: string };
+    if (docData.guildId === req.params.guildId && docData.status === "approved") {
+      targetMembershipRef = membershipByDoc.ref;
+      targetMembershipData = docData;
+    }
+  }
+
+  if (!targetMembershipRef) {
+    const membershipByUserId = await db
+      .collection(COLLECTIONS.guildMembers)
+      .where("guildId", "==", req.params.guildId)
+      .where("userId", "==", req.params.memberId)
+      .where("status", "==", "approved")
+      .limit(1)
+      .get();
+    if (!membershipByUserId.empty) {
+      targetMembershipRef = membershipByUserId.docs[0].ref;
+      targetMembershipData = membershipByUserId.docs[0].data() as {
+        role?: string;
+        guildId?: string;
+        status?: string;
+      };
+    }
+  }
+
+  if (!targetMembershipRef || !targetMembershipData) {
     res.status(404).json({ error: "Member not found" });
     return;
   }
-  await db.collection(COLLECTIONS.guildMembers).doc(req.params.memberId).delete();
+  if (targetMembershipData.role !== "member") {
+    res.status(400).json({ error: "Only members can be kicked by guild master." });
+    return;
+  }
+  await targetMembershipRef.delete();
   res.json({ data: { ok: true } });
 });
 
 app.put("/guilds/:guildId/members/:userId/role", requireAuth, async (req, res) => {
   const authed = req as AuthedRequest;
-  const allowed = await requireGuildRole(req, res, "master");
-  if (!allowed) return;
+  const actingMembership = await getApprovedGuildMembership(req);
+  if (!actingMembership) {
+    res.status(403).json({ error: "Not a guild member" });
+    return;
+  }
+  if (actingMembership.role !== "master") {
+    res.status(403).json({ error: "Only Guild Master can change member roles." });
+    return;
+  }
 
   const body = memberRoleUpdateSchema.parse(req.body);
   if (req.params.userId === authed.userId) {
@@ -552,8 +691,8 @@ app.put("/guilds/:guildId/members/:userId/role", requireAuth, async (req, res) =
     return;
   }
 
-  const membership = membershipSnapshot.docs[0].data() as { role: "master" | "officer" | "member" };
-  if (membership.role === "master") {
+  const targetMembership = membershipSnapshot.docs[0].data() as { role: "master" | "officer" | "member" };
+  if (targetMembership.role === "master") {
     res.status(400).json({ error: "Guild master role cannot be reassigned." });
     return;
   }
@@ -626,6 +765,20 @@ app.get("/guilds/:guildId/member-profiles", requireAuth, async (req, res) => {
   res.json({ data: profiles });
 });
 
+app.get("/guilds/:guildId/my-membership", requireAuth, async (req, res) => {
+  const membership = await getApprovedGuildMembership(req);
+  if (!membership) {
+    res.status(403).json({ error: "Not a guild member" });
+    return;
+  }
+  res.json({
+    data: {
+      guildId: membership.guildId,
+      role: membership.role
+    }
+  });
+});
+
 app.put("/guilds/:guildId/builds/me", requireAuth, async (req, res) => {
   const authed = req as AuthedRequest;
   const allowed = await requireGuildRole(req, res, "member");
@@ -637,7 +790,12 @@ app.put("/guilds/:guildId/builds/me", requireAuth, async (req, res) => {
     .where("userId", "==", authed.userId)
     .limit(1)
     .get();
-  const payload = { ...body, guildId: req.params.guildId, userId: authed.userId, updatedAtUtc: nowUtc() };
+  const payload = omitUndefined({
+    ...body,
+    guildId: req.params.guildId,
+    userId: authed.userId,
+    updatedAtUtc: nowUtc()
+  });
   if (existing.empty) {
     const ref = db.collection(COLLECTIONS.playerBuilds).doc();
     await ref.set({ id: ref.id, ...payload });
@@ -657,7 +815,7 @@ app.post("/guilds/:guildId/schedules", requireAuth, async (req, res) => {
   await scheduleRef.set({
     id: scheduleRef.id,
     guildId: req.params.guildId,
-    ...body,
+    ...omitUndefined(body),
     createdByUserId: authed.userId,
     createdAtUtc: now,
     updatedAtUtc: now
@@ -681,7 +839,7 @@ app.post("/guilds/:guildId/schedules", requireAuth, async (req, res) => {
       scheduleDefinitionId: scheduleRef.id,
       eventType: body.eventType,
       title: body.name,
-      description: body.description,
+      ...(body.description ? { description: body.description } : {}),
       timezone: body.timezone,
       ...times,
       status: "scheduled",
@@ -707,7 +865,7 @@ app.put("/guilds/:guildId/schedules/:scheduleId", requireAuth, async (req, res) 
   }
 
   await scheduleRef.update({
-    ...body,
+    ...omitUndefined(body),
     updatedAtUtc: now,
     updatedByUserId: authed.userId
   });
@@ -763,7 +921,7 @@ app.put("/guilds/:guildId/schedules/:scheduleId", requireAuth, async (req, res) 
       scheduleDefinitionId: req.params.scheduleId,
       eventType: body.eventType,
       title: body.name,
-      description: body.description,
+      ...(body.description ? { description: body.description } : {}),
       timezone: body.timezone,
       ...times,
       status: "scheduled",
@@ -778,6 +936,62 @@ app.put("/guilds/:guildId/schedules/:scheduleId", requireAuth, async (req, res) 
       ok: true,
       regeneratedEvents: dates.length,
       removedFutureEvents: futureEventsDocs.length
+    }
+  });
+});
+
+app.delete("/guilds/:guildId/schedules/:scheduleId", requireAuth, async (req, res) => {
+  const allowed = await requireGuildRole(req, res, "officer");
+  if (!allowed) return;
+  const now = nowUtc();
+  const scheduleRef = db.collection(COLLECTIONS.warScheduleDefinitions).doc(req.params.scheduleId);
+  const scheduleDoc = await scheduleRef.get();
+  if (!scheduleDoc.exists || scheduleDoc.data()?.guildId !== req.params.guildId) {
+    res.status(404).json({ error: "Schedule not found" });
+    return;
+  }
+
+  const scheduledEvents = await db
+    .collection(COLLECTIONS.warEvents)
+    .where("scheduleDefinitionId", "==", req.params.scheduleId)
+    .get();
+  const futureEventsDocs = scheduledEvents.docs.filter((doc) => {
+    const data = doc.data();
+    return (
+      data.guildId === req.params.guildId &&
+      data.status === "scheduled" &&
+      typeof data.startAtUtc === "string" &&
+      data.startAtUtc >= now
+    );
+  });
+
+  const deleteBatch = db.batch();
+  futureEventsDocs.forEach((doc) => deleteBatch.delete(doc.ref));
+  await deleteBatch.commit();
+
+  let deletedAttendanceRows = 0;
+  const eventIds = futureEventsDocs.map((doc) => doc.id);
+  if (eventIds.length > 0) {
+    for (let i = 0; i < eventIds.length; i += 10) {
+      const chunk = eventIds.slice(i, i + 10);
+      const attendanceSnapshot = await db
+        .collection(COLLECTIONS.warAttendance)
+        .where("eventId", "in", chunk)
+        .get();
+      if (attendanceSnapshot.empty) continue;
+      deletedAttendanceRows += attendanceSnapshot.size;
+      const attendanceBatch = db.batch();
+      attendanceSnapshot.docs.forEach((doc) => attendanceBatch.delete(doc.ref));
+      await attendanceBatch.commit();
+    }
+  }
+
+  await scheduleRef.delete();
+  res.json({
+    data: {
+      ok: true,
+      deletedFutureEvents: futureEventsDocs.length,
+      deletedAttendanceRows
     }
   });
 });
@@ -843,13 +1057,75 @@ app.get("/guilds/:guildId/events", requireAuth, async (req, res) => {
   });
 });
 
+app.put("/guilds/:guildId/events/:eventId", requireAuth, async (req, res) => {
+  const allowed = await requireGuildRole(req, res, "officer");
+  if (!allowed) return;
+  const body = eventUpdateSchema.parse(req.body);
+  const eventRef = db.collection(COLLECTIONS.warEvents).doc(req.params.eventId);
+  const eventDoc = await eventRef.get();
+  if (!eventDoc.exists || eventDoc.data()?.guildId !== req.params.guildId) {
+    res.status(404).json({ error: "Event not found" });
+    return;
+  }
+
+  const eventData = eventDoc.data() as {
+    eventType?: "node_war" | "siege_war" | "custom";
+    timezone?: string;
+  };
+  const timezone = typeof eventData.timezone === "string" ? eventData.timezone : "America/Los_Angeles";
+  const allowedServers =
+    eventData.eventType === "custom"
+      ? new Set<string>(BDO_ADHOC_SERVERS)
+      : new Set<string>(BDO_PRIMARY_SERVERS);
+
+  if (body.meetupServer && !allowedServers.has(body.meetupServer)) {
+    res.status(400).json({
+      error:
+        eventData.eventType === "custom"
+          ? "Meetup server is not in the allowed BDO server list."
+          : "Node war and siege meetup servers must use a #1 BDO server."
+    });
+    return;
+  }
+
+  const times = buildEventTimes({
+    dateIso: body.dateIso,
+    timezone,
+    prepTimeLocal: body.prepTimeLocal,
+    startTimeLocal: body.startTimeLocal,
+    durationMinutes: body.durationMinutes
+  });
+
+  if (times.prepAtUtc >= times.startAtUtc) {
+    res.status(400).json({ error: "Prep time must be before start time." });
+    return;
+  }
+
+  await eventRef.update({
+    ...times,
+    durationMinutes: body.durationMinutes,
+    updatedAtUtc: nowUtc(),
+    meetupServer: body.meetupServer ? body.meetupServer : FieldValue.delete()
+  });
+  res.json({ data: { ok: true } });
+});
+
 app.post("/guilds/:guildId/events/:eventId/attendance", requireAuth, async (req, res) => {
   const authed = req as AuthedRequest;
   const allowed = await requireGuildRole(req, res, "member");
   if (!allowed) return;
   const body = attendanceSchema.parse(req.body);
   const eventDoc = await db.collection(COLLECTIONS.warEvents).doc(req.params.eventId).get();
-  if (!eventDoc.exists || eventDoc.data()?.status === "cancelled") {
+  if (!eventDoc.exists) {
+    res.status(404).json({ error: "Event not found" });
+    return;
+  }
+  const eventData = eventDoc.data() as { guildId?: string; status?: string };
+  if (eventData.guildId !== req.params.guildId) {
+    res.status(404).json({ error: "Event not found" });
+    return;
+  }
+  if (eventData.status === "cancelled") {
     res.status(400).json({ error: "Event not active" });
     return;
   }
@@ -905,6 +1181,11 @@ app.get("/guilds/:guildId/events/:eventId/attendance/me", requireAuth, async (re
   const authed = req as AuthedRequest;
   const allowed = await requireGuildRole(req, res, "member");
   if (!allowed) return;
+  const eventDoc = await db.collection(COLLECTIONS.warEvents).doc(req.params.eventId).get();
+  if (!eventDoc.exists || eventDoc.data()?.guildId !== req.params.guildId) {
+    res.status(404).json({ error: "Event not found" });
+    return;
+  }
   const existingByEvent = await db
     .collection(COLLECTIONS.warAttendance)
     .where("eventId", "==", req.params.eventId)
@@ -916,6 +1197,11 @@ app.get("/guilds/:guildId/events/:eventId/attendance/me", requireAuth, async (re
 app.get("/guilds/:guildId/events/:eventId/attendance", requireAuth, async (req, res) => {
   const allowed = await requireGuildRole(req, res, "master");
   if (!allowed) return;
+  const eventDoc = await db.collection(COLLECTIONS.warEvents).doc(req.params.eventId).get();
+  if (!eventDoc.exists || eventDoc.data()?.guildId !== req.params.guildId) {
+    res.status(404).json({ error: "Event not found" });
+    return;
+  }
   const snapshot = await db
     .collection(COLLECTIONS.warAttendance)
     .where("eventId", "==", req.params.eventId)
@@ -957,13 +1243,31 @@ app.post("/guilds/:guildId/events/:eventId/cancel", requireAuth, async (req, res
   const allowed = await requireGuildRole(req, res, "officer");
   if (!allowed) return;
   const authed = req as AuthedRequest;
-  const body = z.object({ reason: z.string().max(500).optional() }).parse(req.body);
+  const body = z
+    .object({
+      reason: z.preprocess(
+        (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+        z.string().max(500).optional()
+      )
+    })
+    .parse(req.body);
+  const eventRef = db.collection(COLLECTIONS.warEvents).doc(req.params.eventId);
+  const eventDoc = await eventRef.get();
+  if (!eventDoc.exists || eventDoc.data()?.guildId !== req.params.guildId) {
+    res.status(404).json({ error: "Event not found" });
+    return;
+  }
+  const eventData = eventDoc.data() as { status?: "scheduled" | "cancelled" };
+  if (eventData.status === "cancelled") {
+    res.status(400).json({ error: "Event is already cancelled." });
+    return;
+  }
 
-  await db.collection(COLLECTIONS.warEvents).doc(req.params.eventId).update({
+  await eventRef.update({
     status: "cancelled",
     cancelledAtUtc: nowUtc(),
     cancelledByUserId: authed.userId,
-    cancellationReason: body.reason,
+    cancellationReason: body.reason ?? null,
     updatedAtUtc: nowUtc()
   });
 
@@ -976,6 +1280,32 @@ app.post("/guilds/:guildId/events/:eventId/cancel", requireAuth, async (req, res
   await batch.commit();
 
   res.json({ data: { ok: true, deletedAttendance: attendance.size } });
+});
+
+app.post("/guilds/:guildId/events/:eventId/uncancel", requireAuth, async (req, res) => {
+  const allowed = await requireGuildRole(req, res, "master");
+  if (!allowed) return;
+  const eventRef = db.collection(COLLECTIONS.warEvents).doc(req.params.eventId);
+  const eventDoc = await eventRef.get();
+  if (!eventDoc.exists || eventDoc.data()?.guildId !== req.params.guildId) {
+    res.status(404).json({ error: "Event not found" });
+    return;
+  }
+  const eventData = eventDoc.data() as { status?: "scheduled" | "cancelled" };
+  if (eventData.status !== "cancelled") {
+    res.status(400).json({ error: "Only cancelled events can be uncancelled." });
+    return;
+  }
+
+  await eventRef.update({
+    status: "scheduled",
+    cancelledAtUtc: null,
+    cancelledByUserId: null,
+    cancellationReason: null,
+    updatedAtUtc: nowUtc()
+  });
+
+  res.json({ data: { ok: true } });
 });
 
 app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
